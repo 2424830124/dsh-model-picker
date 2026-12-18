@@ -29,6 +29,7 @@
   },
   "files": [
     "index.js",
+    "shared/*.js",
     "client.js",
     "cordis.patch.yml",
     "package.json",
@@ -40,7 +41,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/build.mjs && node test/unit/client.mjs",
+    "test": "node scripts/build.mjs && node test/unit/build.mjs && node test/unit/diagnostics.mjs && node test/unit/client.mjs && node test/unit/cards.mjs && node test/unit/observe.mjs && node test/unit/fold.mjs && node test/unit/anchor.mjs && node test/unit/effort.mjs && node test/unit/selection.mjs && node test/unit/submission.mjs && node test/unit/cardshell.mjs && node test/unit/modules.mjs",
     "prepublishOnly": "node scripts/build.mjs"
   },
   "dsh": {

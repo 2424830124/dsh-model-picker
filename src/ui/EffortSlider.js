@@ -32,171 +32,14 @@
  * @param props - `{ h, efforts, activeId, disabled, onChange, t, caption }`.
  * @returns the slider element tree.
  */
+import { exhaustFor, hasTrail, particleCount, positionOf, tierFor } from '../core/effort.js'
 import { createCaptionMark } from './CaptionMark.js'
-
-/**
- * Which accent a reasoning level uses, as a string the stylesheet matches on.
- *
- * The two highest stops are the only ones that differ: `top` (the last) takes the
- * violet, `high` (the one before) the amber. Every other level — and the single-level
- * case — returns undefined, which is what leaves the default blue in place and makes
- * the two marked stops read as "above normal" rather than as two arbitrary colours in
- * a five-colour ramp.
- *
- * It lives at module scope because it is shared: the slider marks itself with it, and
- * so does the composer trigger, which renders outside this component's subtree.
- *
- * @param index - the level's position, 0-based.
- * @param count - how many levels the model declares.
- * @returns 'top' | 'high' | undefined
- */
-export function tierFor(index, count) {
-  if (count <= 1) return undefined
-  if (index === count - 1) return 'top'
-  if (index === count - 2) return 'high'
-  return undefined
-}
+import { EMIT, TRAIL } from './exhaust.js'
 
 export function createEffortSlider(React) {
   const h = React.createElement
   const CaptionMark = createCaptionMark(React)
   const { useState, useEffect, useRef } = React
-
-  /**
-   * The exhaust table.
-   *
-   * Fixed numbers, never `Math.random()`: a render has to be pure, and the stream
-   * must look identical every time the panel opens.
-   *
-   * `dy0` is what makes the particles leave the knob's whole CROSS-SECTION rather
-   * than one point in its centre — it spreads the spawn points down the knob's
-   * height. `dx` / `dy` / `sz` / `rot` stop the squares from marching in step, and
-   * the per-particle `--i` turns one keyframe into a continuous stream (see the
-   * negative `animation-delay` in the stylesheet).
-   *
-   * The entries are ordered so that taking the FIRST N of them always gives a spread
-   * across the whole cross-section: the level only ever slices this table, it never
-   * reorders it. `dy0` therefore alternates up/down rather than counting from -11 to
-   * 11, which would leave a low level emitting only from the top edge.
-   */
-  const EMIT = [
-    { dy0: 0, dx: -143, dy: 1, sz: 3, rot: 0 },
-    { dy0: -8, dx: -118, dy: -4, sz: 4, rot: 45 },
-    { dy0: 8, dx: -124, dy: 5, sz: 3, rot: 90 },
-    { dy0: -4, dx: -98, dy: -2, sz: 4, rot: 0 },
-    { dy0: 4, dx: -108, dy: 3, sz: 4, rot: 45 },
-    { dy0: -11, dx: -130, dy: -6, sz: 3, rot: 90 },
-    { dy0: 11, dx: -136, dy: 7, sz: 3, rot: 0 },
-    { dy0: -2, dx: -88, dy: -1, sz: 3, rot: 45 },
-    { dy0: 2, dx: -95, dy: 2, sz: 4, rot: 0 },
-    { dy0: -6, dx: -150, dy: -3, sz: 3, rot: 90 },
-    { dy0: 6, dx: -114, dy: 4, sz: 4, rot: 45 },
-    { dy0: -9, dx: -104, dy: -5, sz: 3, rot: 0 },
-    { dy0: 9, dx: -128, dy: 6, sz: 3, rot: 90 },
-    { dy0: -1, dx: -91, dy: 0, sz: 4, rot: 45 },
-    { dy0: 1, dx: -101, dy: 1, sz: 3, rot: 0 },
-    { dy0: -5, dx: -110, dy: -2, sz: 4, rot: 90 },
-    { dy0: 5, dx: -121, dy: 3, sz: 3, rot: 0 },
-    { dy0: -3, dx: -85, dy: -1, sz: 3, rot: 45 },
-    // A second pass over the same cross-section, offset in time by the per-particle
-    // delay: it doubles the density without making the stream look striped, and gives
-    // the high levels enough material to read as a real plume.
-    { dy0: -10, dx: -108, dy: -5, sz: 3, rot: 0 },
-    { dy0: 10, dx: -104, dy: 5, sz: 3, rot: 45 },
-    { dy0: -7, dx: -140, dy: -3, sz: 4, rot: 90 },
-    { dy0: 7, dx: -134, dy: 4, sz: 4, rot: 0 },
-    { dy0: -5, dx: -95, dy: -2, sz: 3, rot: 45 },
-    { dy0: 5, dx: -91, dy: 2, sz: 3, rot: 90 },
-    { dy0: -12, dx: -128, dy: -6, sz: 3, rot: 0 },
-    { dy0: 12, dx: -121, dy: 6, sz: 3, rot: 45 },
-    { dy0: -3, dx: -146, dy: -1, sz: 4, rot: 90 },
-    { dy0: 3, dx: -143, dy: 1, sz: 4, rot: 0 },
-    { dy0: -1, dx: -101, dy: 0, sz: 3, rot: 45 },
-    { dy0: 1, dx: -98, dy: 0, sz: 3, rot: 0 },
-    // A third pass. The high levels need enough material to read as a dense plume
-    // rather than a sparse spray, and because only a slice of this table is rendered
-    // the extra entries cost the low levels nothing. The timing stagger in the
-    // stylesheet spreads every pass out, so density rises without banding.
-    { dy0: -9, dx: -114, dy: -4, sz: 4, rot: 0 },
-    { dy0: 9, dx: -110, dy: 4, sz: 3, rot: 45 },
-    { dy0: -4, dx: -136, dy: -2, sz: 3, rot: 90 },
-    { dy0: 4, dx: -130, dy: 2, sz: 4, rot: 0 },
-    { dy0: -11, dx: -124, dy: -5, sz: 3, rot: 45 },
-    { dy0: 11, dx: -118, dy: 5, sz: 3, rot: 90 },
-    { dy0: -6, dx: -95, dy: -3, sz: 4, rot: 0 },
-    { dy0: 6, dx: -91, dy: 3, sz: 3, rot: 45 },
-    { dy0: -2, dx: -140, dy: -1, sz: 3, rot: 90 },
-    { dy0: 2, dx: -134, dy: 1, sz: 4, rot: 0 },
-    { dy0: -8, dx: -104, dy: -4, sz: 3, rot: 45 },
-    { dy0: 8, dx: -101, dy: 4, sz: 3, rot: 90 },
-    // A fourth pass, different seam. Each pass re-covers the same cross-section at a
-    // different spacing so the stream stays dense instead of clumping into bands; the
-    // per-particle delay in the stylesheet then interleaves all four.
-    { dy0: -10, dx: -121, dy: -5, sz: 3, rot: 0 },
-    { dy0: 10, dx: -114, dy: 5, sz: 4, rot: 45 },
-    { dy0: -5, dx: -143, dy: -2, sz: 3, rot: 90 },
-    { dy0: 5, dx: -136, dy: 2, sz: 3, rot: 0 },
-    { dy0: -12, dx: -108, dy: -6, sz: 3, rot: 45 },
-    { dy0: 12, dx: -104, dy: 6, sz: 3, rot: 90 },
-    { dy0: -7, dx: -128, dy: -3, sz: 4, rot: 0 },
-    { dy0: 7, dx: -124, dy: 3, sz: 3, rot: 45 },
-    { dy0: -1, dx: -88, dy: 0, sz: 4, rot: 90 },
-    { dy0: 1, dx: -91, dy: 0, sz: 3, rot: 0 },
-    { dy0: -9, dx: -134, dy: -4, sz: 3, rot: 45 },
-    { dy0: 9, dx: -130, dy: 4, sz: 4, rot: 90 },
-    { dy0: -4, dx: -98, dy: -2, sz: 3, rot: 0 },
-    { dy0: 4, dx: -95, dy: 2, sz: 3, rot: 45 },
-    { dy0: -11, dx: -118, dy: -5, sz: 4, rot: 90 },
-    { dy0: 11, dx: -110, dy: 5, sz: 3, rot: 0 },
-    { dy0: -3, dx: -150, dy: -1, sz: 3, rot: 45 },
-    { dy0: 3, dx: -140, dy: 1, sz: 4, rot: 90 }
-  ]
-
-  /**
-   * How much of the exhaust a level gets.
-   *
-   * The amount of work a level asks for is the one thing the control is saying, so
-   * the exhaust scales with it and the spread between the ends is deliberately wide:
-   * the lowest level emits a handful of squares barely past the knob, the highest
-   * emits the whole table and throws them roughly three times as far. A narrow range
-   * (the first version went 0.28..1.00) made every level look the same at a glance.
-   *
-   * @param index - the level's position, 0-based.
-   * @param count - how many levels the model declares.
-   * @returns `{ share, reach }`, both 0..1.
-   */
-  const exhaustFor = (index, count) => {
-    if (count <= 1) return { share: 0.5, reach: 0.5 }
-    const at = index / (count - 1)
-    // The curve is EASED rather than linear so the ends separate visually, and the
-    // floor is low enough that the lowest level is a scatter of a few squares rather
-    // than a plume. The reach tops out at 1.0 (the table's own distances) so the
-    // furthest level still lands inside the rail rather than being clipped by it.
-    const eased = at * at
-    return { share: 0.08 + eased * 0.92, reach: 0.22 + at * 0.78 }
-  }
-
-  /**
-   * The streaks left behind the squares.
-   *
-   * These read as a SHEET of parallel lines, not as a wedge: every streak is the same
-   * length and the same opacity, and they are evenly spaced down the knob's full
-   * height. An earlier version tapered them (long in the middle, short at the edges)
-   * so the silhouette converged on the knob like a flame, which is not what the bar
-   * should look like — the exhaust leaves the whole cross-section at once.
-   *
-   * The trail is reserved for the TOP level only (see `withTrail` below): it marks the
-   * ceiling of the scale, and drawing it at every level left nothing to escalate to.
-   *
-   * `off` is a PIXEL offset from the knob's centre line, not a percentage: the emitter
-   * is a zero-height box, so a percentage resolves against zero and stacks every
-   * streak on the centre. The spread covers the knob's diameter (28px) edge to edge.
-   */
-  const TRAIL = [
-    { off: -12 }, { off: -9 }, { off: -6 }, { off: -3 },
-    { off: 0 },
-    { off: 3 }, { off: 6 }, { off: 9 }, { off: 12 }
-  ]
 
   return function EffortSlider({ efforts, activeId, disabled, onChange, t, caption }) {
     const count = efforts.length
@@ -227,8 +70,6 @@ export function createEffortSlider(React) {
       }
     }, [incoming, dragging])
 
-    // A model with just one effort keeps its stop in the middle.
-    const position = (at) => count <= 1 ? '50%' : `${(at / (count - 1)) * 100}%`
 
     // The level drives the exhaust: more of the table, and thrown further.
     const exhaust = exhaustFor(index, count)
@@ -239,7 +80,7 @@ export function createEffortSlider(React) {
      * other stop does. Drawing it at every level (the first version) made the top
      * level feel like more of the same instead of the end of the range.
      */
-    const withTrail = count > 1 && index === count - 1
+    const withTrail = hasTrail(index, count)
     /**
      * Which accent the current level uses.
      *
@@ -259,7 +100,7 @@ export function createEffortSlider(React) {
       // The stylesheet picks the accent from this: 'top' and 'high' are the two
       // levels with their own colour, everything else leaves it unset.
       'data-tier': tier,
-      style: { '--dmp-effort-at': position(index) }
+      style: { '--dmp-effort-at': positionOf(index, count) }
     },
       h('div', { className: 'dmp-slider-head' },
         h('span', { className: 'dmp-slider-caption' },
@@ -340,7 +181,7 @@ export function createEffortSlider(React) {
             'data-trail': withTrail ? 'on' : 'off',
             style: { '--dmp-emit-reach': exhaust.reach }
           },
-          EMIT.slice(0, Math.max(2, Math.round(EMIT.length * exhaust.share)))
+          EMIT.slice(0, particleCount(exhaust.share, EMIT.length))
             .map((particle, at) => h('i', {
               key: at,
               className: 'dmp-emit-p',
@@ -365,7 +206,7 @@ export function createEffortSlider(React) {
             efforts.map((effort, at) => h('span', {
               key: effort.id,
               className: `dmp-slider-dot${at <= index ? ' dmp-slider-dot-lit' : ''}`,
-              style: { left: position(at) }
+              style: { left: positionOf(at, count) }
             }))),
           /**
            * The knob is an SVG circle, not a border-radius box.
@@ -434,7 +275,7 @@ export function createEffortSlider(React) {
           disabled: disabled === true,
           'aria-pressed': at === index,
           title: effort.name ?? effort.id,
-          style: { left: position(at) },
+          style: { left: positionOf(at, count) },
           onClick: () => onChange(effort.id)
         }, effort.name ?? effort.id))),
       h('p', { className: 'dmp-slider-hint' }, t.effortHint))

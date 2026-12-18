@@ -7,12 +7,15 @@
  * served, may have thrown while loading, or may have applied without its slot
  * callback ever running, and all three look identical from the outside. The
  * browser inside the packaged desktop app has no devtools, so the client half
- * POSTs each load stage here and the answer lands in the host log, right beside
+ * can POST each load stage here when diagnostics are enabled; reports land beside
  * the `host half applied` line this file writes.
  */
 
+import { sanitizeDiagnostic } from './shared/diagnostics.js'
+
 const ROUTE = '/model-picker'
 const MAX_BODY_BYTES = 8 * 1024
+
 
 function readJsonBody(req) {
   return new Promise((resolve) => {
@@ -40,7 +43,7 @@ function readJsonBody(req) {
 }
 
 export function apply(ctx) {
-  ctx.logger.info('[model-picker] host 半边已 apply — 客户端入口 ./client，等待浏览器自检上报')
+  ctx.logger.info('[model-picker] host 半边已 apply；客户端加载诊断默认关闭')
 
   ctx.inject(['webServer'], (scope) => {
     const server = scope.webServer
@@ -66,7 +69,7 @@ export function apply(ctx) {
           return
         }
         const body = await readJsonBody(req)
-        const stage = typeof body?.stage === 'string' ? body.stage.slice(0, 200) : '(no stage)'
+        const stage = typeof body?.stage === 'string' ? sanitizeDiagnostic(body.stage) : '(no stage)'
         ctx.logger.info(`[model-picker] 客户端自检：${stage}`)
         res.statusCode = 204
         res.end()

@@ -6,7 +6,11 @@
  * translate. Adding a language is one more entry here.
  *
  * Only keys the component actually reads belong here: an entry nobody looks up
- * is a string that silently rots, and a reviewer cannot tell it is dead.
+ * is a string that silently rots, and a reviewer cannot tell it is dead. That
+ * rule is also why the provider-specific copy (credit balances, load dots,
+ * deployment tabs, verdict tokens) is NOT here any more: it moved into the
+ * plugin that owns those cards, which renders them through the provider-card
+ * slot.
  */
 const DICT = {
   'zh-CN': {
@@ -22,46 +26,19 @@ const DICT = {
     switchFailed: '切换失败',
     expand: '展开',
     collapse: '收起',
-    rateFree: '免费',
-    rateUnknown: '未知',
-    busyIdle: '空闲',
-    /* The wording a tooltip uses: the two-character labels drop the degree that
-       the dot's colour already carries, a tooltip can afford to say it. */
-    busyBusyDetail: '轻微拥堵',
-    busyCongestedDetail: '极度拥堵',
-    /**
-     * Deployment names for a card whose providers are regions of one product.
-     *
-     * The provider publishes `region` ('cn' / 'intl') plus an English display
-     * name; the picker's own language decides how those are written, so the tab
-     * never reads "Mainland" inside an otherwise Chinese panel.
-     */
-    regionCn: '大陆版',
-    regionIntl: '海外版',
-    credits: '积分',
-    creditsUnknown: '—',
-    creditsLoading: '加载中…',
     noModels: '暂无可用模型',
-    refreshCredits: '刷新积分',
-    renew: '续期',
-    renewing: '续期中…',
-    login: '登录',
-    loginPending: '登录中…',
     /**
-     * The published verdict tokens, in the picker's own words.
+     * The Team switch icon in the composer toolbar.
      *
-     * The provider plugin publishes stable English tokens and never its UI copy,
-     * so a consumer can translate them itself; this is that translation. An
-     * unknown token falls through and is printed as-is rather than being forced
-     * into 可用 — a new verdict should look odd, not lie.
+     * The shipped Team plugin contributes its own row to the model menu, which
+     * this picker cannot render (child declarations are exclusive per slot key),
+     * so the switch is redrawn here. Its two states are read from the host
+     * projection; the copy is this plugin's own.
      */
-    verdict: {
-      unusable: '不可用',
-      'no permission': '无权限',
-      'credentials rejected': '凭据失效',
-      'out of credits': '积分不足',
-      'rate limited': '限流'
-    }
+    teamHeading: '智能体团队协作',
+    teamSwitchLabel: '启用智能体团队协作',
+    teamOn: '已开启',
+    teamFailed: '无法确认智能体团队协作设置已保存，请重试'
   },
   en: {
     placeholder: 'Search models',
@@ -76,29 +53,11 @@ const DICT = {
     switchFailed: 'Switch failed',
     expand: 'Expand',
     collapse: 'Collapse',
-    rateFree: 'Free',
-    rateUnknown: 'Unknown',
-    busyIdle: 'Idle',
-    busyBusyDetail: 'Slightly congested',
-    busyCongestedDetail: 'Heavily congested',
-    regionCn: 'Mainland',
-    regionIntl: 'Overseas',
-    credits: 'Credits',
-    creditsUnknown: '—',
-    creditsLoading: 'Loading…',
     noModels: 'No models yet',
-    refreshCredits: 'Refresh credits',
-    renew: 'Renew',
-    renewing: 'Renewing…',
-    login: 'Sign in',
-    loginPending: 'Signing in…',
-    verdict: {
-      unusable: 'Unusable',
-      'no permission': 'No permission',
-      'credentials rejected': 'Credentials rejected',
-      'out of credits': 'Out of credits',
-      'rate limited': 'Rate limited'
-    }
+    teamHeading: 'Agent teamwork',
+    teamSwitchLabel: 'Enable agent teamwork',
+    teamOn: 'On',
+    teamFailed: 'Could not confirm the agent teamwork setting was saved. Try again'
   }
 }
 

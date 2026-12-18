@@ -99,11 +99,31 @@ export const CSS = `
 .dmp-trigger-effort:focus-visible { outline: 2px solid var(--dsw-alias-border-l2); outline-offset: 2px; }
 .dmp-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .dmp-trigger:disabled { color: var(--dsw-alias-label-dimmed, var(--dsw-alias-state-idle-primary)); cursor: default; }
-.dmp-trigger-text { display: var(--dsh-composer-model-text-display, block);
+.dmp-root .dmp-trigger-text { display: var(--dsh-composer-model-text-display, block);
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   /* The label hugs the chevron at the right edge of the fixed box; the slack sits
      on the left, so the name and the arrow read as one unit. */
-  text-align: right; }
+   text-align: right; }
+/* The composer measures its complete row with this attribute removed, so
+   every visual change follows the host signal synchronously through CSS. */
+.dmp-trigger-icon { display: var(--dsh-composer-model-icon-display, none); flex: none; }
+.dmp-root .dmp-trigger > .dmp-chevron { display: var(--dsh-composer-model-text-display, block); }
+[data-model-compact] .dmp-root .dmp-trigger { width: 34px; padding: 0;
+  justify-content: center; gap: 0; }
+.dmp-trigger-effort[data-tier="top"] .dmp-trigger-icon,
+.dmp-trigger-effort[data-tier="high"] .dmp-trigger-icon { color: var(--dmp-accent); }
+/* One tooltip in both display modes, with the current model or effort value. */
+.dmp-trigger[data-tooltip]::after { display: none; content: attr(data-tooltip);
+  position: absolute; left: 50%; bottom: calc(100% + 7px); z-index: 1100;
+  max-width: min(280px, 80vw); padding: 5px 8px; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-bg-module-platform,
+    var(--dsw-alias-bg-layer-1)); color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-panel, var(--dsw-shadow-lv2));
+  font: inherit; font-size: 11px; font-weight: 500; line-height: 16px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+  transform: translateX(-50%); }
+.dmp-trigger[data-tooltip]:hover::after,
+.dmp-trigger[data-tooltip]:focus-visible::after { display: block; }
 .dmp-chevron { flex: none; color: var(--dsw-alias-label-caption, var(--dsw-alias-label-secondary));
   transition: transform .12s; }
 .dmp-chevron-open { transform: rotate(180deg); }
@@ -143,6 +163,69 @@ export const CSS = `
 .dmp-list { flex: 1; overflow-y: auto; min-height: 0;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2); }
+/* Agent teamwork.
+ *
+ * The Team switch now lives in the composer's own tool row, as one icon button
+ * to the right of the mode chips. The shipped model menu carries the same
+ * control, contributed to the model-menu slots by the Team plugin — which this
+ * picker cannot host (child declarations are exclusive per slot key), so the
+ * switch is drawn here from the same projection and written through the same
+ * service.
+ *
+ * The control is an icon toggle, not a switch widget: 32px round, the same
+ * footprint as the composer's + button, so it sits flush in the tool row. Its
+ * glyph is stroke-only like the host's own outline icons. Off is the row's quiet
+ * grey with the second member dimmed; on lights the glyph in the picker's accent
+ * over a soft tinted disc, and the second member comes to full strength. Every
+ * transition is opacity or colour, under 160ms, so flipping reads as immediate. */
+.dmp-team-wrap { position: relative; display: inline-flex; align-items: center;
+  flex: none; }
+.dmp-team-toggle { display: grid; place-items: center; flex: none;
+  width: 32px; height: 32px; box-sizing: border-box; padding: 0;
+  border: 0; border-radius: 999px; corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  cursor: pointer;
+  transition: color .15s var(--dsw-ease-out, ease-out),
+    background-color .15s var(--dsw-ease-out, ease-out),
+    transform .15s var(--dsw-ease-out, ease-out); }
+.dmp-team-toggle:hover { color: var(--dsw-alias-label-secondary); }
+.dmp-team-toggle:focus-visible { outline: 2px solid var(--dsw-alias-border-l3);
+  outline-offset: 2px; }
+.dmp-team-toggle:disabled { cursor: default; opacity: .5; }
+.dmp-team-toggle[data-on] { color: var(--dsw-static-deepseek-450,
+  var(--dsw-alias-state-business-primary));
+  background: color-mix(in srgb, var(--dsw-static-deepseek-450,
+  var(--dsw-alias-state-business-primary)) 14%, transparent); }
+.dmp-team-toggle[data-on]:hover { color: var(--dsw-static-deepseek-450,
+  var(--dsw-alias-state-business-primary));
+  background: color-mix(in srgb, var(--dsw-static-deepseek-450,
+  var(--dsw-alias-state-business-primary)) 20%, transparent); }
+.dmp-team-toggle:active:not(:disabled) { transform: scale(.94); }
+.dmp-team-icon { display: inline-flex; align-items: center; justify-content: center;
+  line-height: 0; }
+.dmp-team-icon svg { display: block; }
+/* The second member is visible in both states, dimmed when off; the on state
+ * brings it to full strength so the glyph reads as a complete team outline even
+ * while off, and the off -> on switch is a clear "second member joins" lift. */
+.dmp-team-second { opacity: .55;
+  transition: opacity .15s var(--dsw-ease-out, ease-out); }
+.dmp-team-toggle[data-on] .dmp-team-second { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .dmp-team-toggle:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dmp-team-toggle, .dmp-team-second { transition: none; }
+}
+/* A refused write. An overlay under the button, so it never enters the row's
+ * flex flow, and it clears on the next successful action. */
+.dmp-team-fail { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
+  max-width: 220px; box-sizing: border-box; padding: 5px 8px;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px; line-height: 15px;
+  box-shadow: var(--dsw-shadow-lv3, none); }
 /* One card per provider.
  *
  * The card edge — not a caption line — is what separates providers. With two
@@ -182,66 +265,14 @@ button.dmp-card-head-toggle:focus-visible { outline: 2px solid var(--dsw-alias-b
   padding: 0; border: 0; background: transparent; color: inherit; }
 button.dmp-card-chevron { cursor: pointer; }
 button.dmp-card-chevron:hover { color: var(--dsw-alias-label-secondary); }
-/* A quiet pill, not a filled button: renewing is upkeep, not the point of the row. */
-.dmp-card-renew { flex: none; padding: 0 7px; border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 4px; background: transparent; cursor: pointer; font: inherit;
-  font-size: 10px; letter-spacing: .02em; color: var(--dsw-alias-label-tertiary,
-    var(--dsw-alias-label-secondary)); }
-.dmp-card-renew:hover:not(:disabled) { color: var(--dsw-alias-label-primary);
-  border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); }
-.dmp-card-renew:disabled { opacity: .6; cursor: default; }
 .dmp-card-head-text { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 .dmp-card-head .dmp-chevron { flex: none; width: 12px; height: 12px; }
 /* A folded card has no body, so the header supplies the bottom padding too. */
 .dmp-card-folded .dmp-card-head { padding-bottom: 7px; }
-/* A card whose provider plugin has its own identity colour. A third deliberate
- * literal, beside the pure black/white and the two tier hues: this teal IS that
- * plugin's accent, and no theme token resolves to it. Scoped to the attribute, so
- * every other provider keeps the shared accent. */
-.dmp-card[data-accent="workbuddy"] { --dmp-accent: #12bfa0; }
 /* The items sit inset from the card edge so their hover pill never touches the
  * border; the bottom padding closes the card under the last row. */
 .dmp-card-body { padding: 0 3px 3px; }
-/* A card can hold several providers when one plugin registers them under a single
- * package — two deployments of one product. They are TABS, not stacked sections:
- * the provider panel does the same, and stacking two near-identical model lists
- * doubles the height for a difference nobody reads twice. The active tab is
- * underlined with the shared accent. */
-/* Two columns, one per deployment. Each column is a tab label, the account line
- * under it, and the accent underline spanning the column — the shape the provider
- * panel uses, so a plate of "大陆版 / 海外版" reads the same in both places. */
-.dmp-card-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 112px));
-  justify-content: center; gap: 10px; padding: 2px 10px 0;
-  margin-bottom: 2px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
-.dmp-card-tabcol { position: relative; display: flex; flex-direction: column;
-  align-items: center; gap: 2px; padding-bottom: 6px; }
-.dmp-card-tabcol-active::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px;
-  height: 2px; border-radius: 1px; background: var(--dmp-accent); }
-.dmp-card-tab { width: 100%; padding: 3px 0 2px; border: 0; background: transparent;
-  text-align: center; font: inherit; font-size: 13px; letter-spacing: .02em; cursor: pointer;
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
-.dmp-card-tab:focus-visible { outline: 2px solid var(--dsw-alias-border-l2); outline-offset: -2px; }
-.dmp-card-tabcol-active .dmp-card-tab { color: var(--dsw-alias-label-primary); font-weight: 600; }
-/* The account line: balance plus a refresh, or a sign-in button. */
-.dmp-card-account { display: flex; align-items: center; gap: 5px; min-height: 16px;
-  font-size: 10.5px; font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
-/* A filled chip in the card's accent, like the provider panel's own sign-in
-   button: it is the one thing on this header that asks to be pressed. */
-.dmp-card-login { padding: 1px 10px; border: 0; border-radius: 4px; cursor: pointer;
-  font: inherit; font-size: 10.5px; font-weight: 600; color: #fff;
-  background: var(--dmp-accent); }
-.dmp-card-login:hover:not(:disabled) { filter: brightness(1.08); }
-.dmp-card-login:disabled { opacity: .6; cursor: default; }
-.dmp-card-refresh { display: inline-flex; align-items: center; justify-content: center;
-  padding: 1px; border: 0; border-radius: 4px; background: transparent; cursor: pointer;
-  color: inherit; }
-.dmp-card-refresh:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
-.dmp-card-refresh:disabled { cursor: default; }
-/* Turning while the request is out: the same motion the panel's own refresh uses. */
-.dmp-refresh-spinning { animation: dmp-spin .9s linear infinite; }
-@keyframes dmp-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .dmp-card-section + .dmp-card-section { margin-top: 2px; }
 /* Only while searching: the tabs are gone, so the caption names the deployment. */
 .dmp-card-section-label { padding: 4px 7px 1px; font-size: 10.5px; letter-spacing: .06em;
@@ -258,43 +289,10 @@ button.dmp-card-chevron:hover { color: var(--dsw-alias-label-secondary); }
 .dmp-item-current { color: var(--dmp-accent); font-weight: 600; }
 .dmp-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
-/* Row decoration from a provider plugin's published state, in that panel's own
- * tag vocabulary: a small load dot, a pill for a verdict, mono text for a price.
- * Colours are theme tokens, never literals — the panel's own greens/ambers are
- * hard-coded, which is fine there and not fine in a token-only stylesheet. */
-.dmp-item-dot { flex: none; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--dsw-alias-state-idle-primary); }
-.dmp-item-dot[data-tone="idle"] { background: var(--dsw-alias-state-success-primary); }
-.dmp-item-dot[data-tone="busy"] { background: var(--dsw-alias-state-warn-primary); }
-.dmp-item-dot[data-tone="congested"] { background: var(--dsw-alias-state-error-primary); }
-/* data-tone="unknown" needs no rule: the base colour above IS the unknown grey. */
-.dmp-item-tail { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-size: 11px; line-height: 17px; font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary); }
-.dmp-item-tail-rate { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-/* Nothing published yet: the slot says "unknown" instead of being absent, so the
-   row does not grow a chip a second after it appears. Its width still follows the
-   text — there is no fixed box behind it. */
-.dmp-item-tail-pending { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
-/* .dmp-card-credits is a marker class with no rule of its own: the account line it
-   sits in already carries size and colour, and only the pending state differs. */
-.dmp-card-credits-pending { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
 /* A deployment that publishes no models yet — signed out, or signed in while the
    catalogue catches up. Says so instead of leaving a blank body. */
 .dmp-card-empty { padding: 6px 7px 8px; font-size: 12px;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
-/* A one-deployment card has no tab strip; the account line sits under the header. */
-.dmp-card-account-solo { padding: 0 8px 4px; }
-/* The pill: tinted from its own text colour, so one rule covers idle, warn and
- * bad without three hand-picked backgrounds. */
-.dmp-item-tail-pill { padding: 0 7px; border-radius: 999px; font-weight: 500;
-  background: color-mix(in srgb, currentColor 14%, transparent); }
-.dmp-item-tail-accent { color: var(--dmp-accent); }
-.dmp-item-tail-bad { color: var(--dsw-alias-state-error-primary); }
-.dmp-item-tail-warn { color: var(--dsw-alias-state-warn-primary); }
-.dmp-item-tail-muted { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
-/* A selected row already carries the accent on its name; the tail keeps its own
- * tone so "selected but rate limited" still reads as rate limited. */
 .dmp-note { padding: 8px 7px; font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); }
 .dmp-note-error { color: var(--dsw-alias-state-error-primary); }

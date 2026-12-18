@@ -17,75 +17,85 @@
  * and the shipped plugin parks in `loading` — which fails the whole renderer
  * boot. Reusing the service avoids that, and keeps tracking upstream fixes.
  */
-import { createModelPicker } from './ui/ModelPicker.js'
+import { createModelPicker, PROVIDER_CARD_SLOT } from './ui/ModelPicker.js'
+import { createTeamToggle } from './ui/TeamToggle.js'
+import { initialLocaleId, localeSourceOf } from './ui/observe.js'
+import { sanitizeDiagnostic } from '../shared/diagnostics.js'
 
 const PLUGIN = 'dsh-model-picker'
 const SLOT = 'conversation.input.model'
+/**
+ * The composer tool row's left-hand slot.
+ *
+ * The Agent-teamwork toggle lives here rather than in the model panel: it is a
+ * mode of the conversation, not a property of the current model, and it should
+ * be reachable without opening the picker. The slot sits after the composer's
+ * mode chips, so the icon lands just to the right of the permission control.
+ */
+const LEFT_SLOT = 'conversation.input.left'
 /** The service the shipped picker exposes for per-session model directories. */
 const MODEL_DIRECTORIES = 'modelDirectories'
 /**
- * A provider plugin's published per-model state, if that plugin is installed.
+ * The shipped Team service, as seen from this entry.
  *
- * Not a dependency: it is read through `scope.get()` and every consumer tolerates
- * `undefined`. The name is scoped by its package so two plugins can never fight
- * over a bare `state`.
- */
-const PROVIDER_STATE = '@huai_xin/dsh-workbuddy/state'
-/**
- * Wrap a possibly-late service in the `{ getSnapshot, subscribe }` pair the
- * component expects.
+ * The toggle this picker hosts in the composer tool row (see LEFT_SLOT) is the
+ * shipped Team plugin's own switch, re-drawn: the value comes from the
+ * `agentTeam` session projection and the write goes through
+ * `remote.agentTeams.setEnabled(sessionId, enabled)`.
  *
- * The lookup is deferred to call time rather than captured once: provider plugins
- * are separate bundles, and load order is not something this plugin may assume.
- * When the service is absent both members degrade to "no data" instead of
- * throwing, which is what keeps the decoration optional.
+ * Unlike a provider's state service this one is NOT optional-by-absence at the
+ * property level: the shipped Team plugin registers the namespace under
+ * `'remote.' + namespace` (`remoteServiceKey`), and Cordis gates *property*
+ * access on the fiber's `inject` table — so `remote.agentTeams` is declared on the
+ * plugin object. The lookup below still goes through `scope.get()`, which is the
+ * one door that does not require a declaration, so a build without the Team
+ * plugin degrades to "no switch" instead of a throw.
+ *
+ * `sessionId` is bound here rather than passed by the component: the seat is
+ * registered per session, and one session's switch can only ever address that
+ * session, so letting the view name one would only create a way to get it wrong.
  *
  * @param scope - the ctx that owns the registration.
- * @param name - the service name to resolve on each call.
- * @returns an observable the component can subscribe to.
+ * @param sessionId - the root session whose Team mode this seat controls.
+ * @returns an object containing only `setEnabled`, safe to call when the namespace is absent.
  */
-function createProviderStateSource(scope, name) {
-  /**
-   * The last non-empty snapshot seen.
-   *
-   * `getSnapshot` is asked again on every render, and the service answers with an
-   * empty map until its own (asynchronous, several-round-trip) load settles — on a
-   * fresh page that is a visible second of undecorated rows. Keeping the last real
-   * answer means a list opened a second time paints complete immediately, and the
-   * refresh that follows only updates numbers in place.
-   */
-  let cached
+function createAgentTeamSource(scope, sessionId) {
   const resolve = () => {
     try {
-      return scope.get(name)
+      return scope.get('remote.agentTeams')
     } catch {
       return undefined
     }
   }
-  const read = () => {
-    const snapshot = resolve()?.getSnapshot?.()
-    if (snapshot === null || snapshot === undefined) return cached
-    const providers = snapshot.providers
-    if (providers !== null && providers !== undefined && Object.keys(providers).length > 0) {
-      cached = snapshot
-      return snapshot
-    }
-    // Empty is "not loaded yet" rather than "everything logged out": a real
-    // signed-out deployment still appears, with loggedIn false.
-    return cached ?? snapshot
-  }
   return {
-    getSnapshot: read,
-    subscribe: (listener) => resolve()?.subscribe?.(listener) ?? (() => {}),
-    // Side actions the provider publishes for a selector to offer: re-read a
-    // balance, start a sign-in. Both degrade to a resolved promise when the
-    // plugin is absent, so a caller never has to branch on its presence.
-    refresh: () => resolve()?.refresh?.() ?? Promise.resolve(),
-    renew: (region) => resolve()?.renew?.(region) ?? Promise.resolve(),
-    refreshCredits: (region) => resolve()?.refreshCredits?.(region) ?? Promise.resolve(),
-    login: (region) => resolve()?.login?.(region) ?? Promise.resolve()
+    /**
+     * Ask the Host to turn the Team on or off for this session.
+     *
+     * Resolves to the service's own `{ ok, value }` / `{ ok, error }` envelope,
+     * unchanged — the component reads `ok` to decide whether to report a failure.
+     *
+     * @param enabled - the requested mode.
+     * @returns the RPC result, or a failed envelope when the service is absent.
+     */
+    setEnabled: (enabled) => {
+      const service = resolve()
+      if (service === undefined) {
+        return Promise.resolve({ ok: false, error: { message: 'agent team service is unavailable' } })
+      }
+      return service.setEnabled(sessionId, enabled)
+    }
   }
 }
+
+/** Resolve the shared locale adapter after each seat's own dependencies arrive. */
+function registerSeat(ctx, dependencies, onReady) {
+  return ctx.inject(dependencies, (scope) => {
+    const localeSource = localeSourceOf(scope)
+    const localeId = initialLocaleId(localeSource)
+    onReady(scope, { localeSource, localeId })
+  })
+}
+
 /**
  * BELOW the shipped occupant's `priority: 0`.
  *
@@ -97,7 +107,8 @@ function createProviderStateSource(scope, name) {
 const SHADOW_PRIORITY = -1
 
 /**
- * Load-stage report.
+ * Opt-in load-stage report. Enable with localStorage dsh-model-picker.debug = 1.
+ * No page-wide listeners are installed; normal startup stays quiet.
  *
  * The packaged desktop app has no devtools, so a client half that fails to
  * register is indistinguishable from one that never loaded. Each stage is posted
@@ -108,7 +119,13 @@ const SHADOW_PRIORITY = -1
  */
 const report = (stage) => {
   try {
-    console.error(`[model-picker] ${stage}`)
+    if (globalThis.localStorage?.getItem('dsh-model-picker.debug') !== '1') return
+  } catch {
+    return
+  }
+  const safeStage = sanitizeDiagnostic(stage)
+  try {
+    console.info(`[model-picker] ${safeStage}`)
   } catch {
     // no console in some hosts
   }
@@ -116,7 +133,7 @@ const report = (stage) => {
     void fetch('/model-picker/client-log', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ stage }),
+      body: JSON.stringify({ stage: safeStage }),
       keepalive: true
     }).catch(() => {})
   } catch {
@@ -124,35 +141,7 @@ const report = (stage) => {
   }
 }
 
-/**
- * The failure worth capturing happens *outside* apply: the client composition
- * builds this plugin object, then never applies it, and whatever it threw on the
- * way is only visible in the page.
- *
- * @param value - the thrown value, in any shape.
- * @returns a short description safe to log.
- */
-const describe = (value) => {
-  if (value instanceof Error) return `${value.name}: ${value.message}`
-  try {
-    return typeof value === 'string' ? value : JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
-
 report('client.js 已执行，开始注册 factory')
-
-try {
-  window.addEventListener('error', (event) => {
-    report(`页面 error：${describe(event?.error ?? event?.message)}`)
-  })
-  window.addEventListener('unhandledrejection', (event) => {
-    report(`页面 unhandledrejection：${describe(event?.reason)}`)
-  })
-} catch {
-  // a missing window hook must never stop the plugin from registering
-}
 
 window.__ModuleLoader__.load({
   id: '@huai_xin/dsh-model-picker',
@@ -160,6 +149,7 @@ window.__ModuleLoader__.load({
     report('factory 已运行，正在装配插件对象')
     const React = require('react')
     const ModelPicker = createModelPicker(React)
+    const TeamToggle = createTeamToggle(React)
 
     return {
       name: PLUGIN,
@@ -178,8 +168,15 @@ window.__ModuleLoader__.load({
        * from inside `inject`. The renderer catches that, retires the entry and
        * silently paints the shipped picker — the plugin "just disappears".
        * Declaring what the callee needs is part of calling it, so they stay.
+       *
+       * `remote.agentTeams` is here for the same reason, from the other direction:
+       * the model menu's Team switch calls `setEnabled` on that namespace, and a
+       * service reached through `scope.remote` is only visible to a fiber that
+       * declared it. It must NOT join the `ctx.inject` wait-list below — that one
+       * blocks registration until every name appears, and a build without the Team
+       * plugin would then never register the seat at all.
        */
-      inject: ['locale', 'sessions', 'slots', 'remote', 'remote.session'],
+      inject: ['locale', 'sessions', 'slots', 'remote', 'remote.session', 'remote.agentTeams'],
       apply(ctx) {
         report(`apply 已调用（slots=${ctx.get('slots') === undefined ? '尚未就绪' : '就绪'}）`)
 
@@ -194,7 +191,7 @@ window.__ModuleLoader__.load({
         // `remote` / `remote.session` are declared here as well as on the plugin:
         // this callback runs in the fiber that `ctx.inject` creates, and the
         // directory resolver uses those two services through that context.
-        ctx.inject(['slots', MODEL_DIRECTORIES, 'remote', 'remote.session'], (scope) => {
+        registerSeat(ctx, ['slots', MODEL_DIRECTORIES, 'remote', 'remote.session'], (scope, { localeSource, localeId }) => {
           const slots = scope.get('slots')
           const sessions = scope.get('sessions')
           /**
@@ -209,17 +206,6 @@ window.__ModuleLoader__.load({
            * binding, so a string captured now would never follow a language
            * switch made while the composer is on screen.
            */
-          const locale = scope.get('locale')
-          const localeSource = locale !== undefined &&
-            typeof locale.getSnapshot === 'function' &&
-            typeof locale.subscribe === 'function'
-            ? locale
-            : undefined
-          const initialLocale = localeSource?.getSnapshot?.()?.active
-          const localeId = typeof initialLocale === 'string' && initialLocale.length > 0
-            ? initialLocale
-            : 'zh-CN'
-
           if (slots === undefined) {
             report('槽位未注册：slots 缺失')
             return
@@ -230,22 +216,24 @@ window.__ModuleLoader__.load({
            *
            * Two details matter:
            *
-           *  - NO `children` table. The child slot `conversation.input.model.label`
-           *    is declared by the shipped occupant, and a child declaration is
-           *    EXCLUSIVE per slot key: `slots.register` throws
-           *    `slot "…label" is already declared (by …)` the moment a second entry
-           *    offers the same child. The throw escapes the slot callback and the
-           *    picker stops rendering. Disposing first does not help either — the
-           *    declaration belongs to the shipped entry, which never disposes.
+           *  - The ONE child this seat declares is `conversation.input.model.provider-card`,
+           *    a keyed slot a provider plugin contributes a model card into. A child
+           *    declaration is EXCLUSIVE per slot key: reusing a child the shipped
+           *    occupant already declares (`label` / `options` / `pane`) throws
+           *    `slot "…" is already declared (by …)` the moment a second entry offers
+           *    it, the throw escapes the slot callback, and the picker stops
+           *    rendering. A brand-new key is safe, and it is what lets this picker
+           *    hand a card's rendering to the plugin that owns the provider while
+           *    still drawing a generic card when no contribution matches.
            *
            *  - The service lookup happens INSIDE the callback. `models` may not be
            *    visible yet when `apply` runs; reading it here means the registration
            *    waits for it instead of binding to undefined.
            *
-           * The cost of dropping the child declaration is that provider badges
-           * mounted at `conversation.input.model.label` no longer render here. That
-           * is the same trade the reference plugin makes, and it is what makes the
-           * registration survive.
+           * The cost of not declaring `conversation.input.model.label` is that
+           * provider badges mounted there no longer render here. That is the same
+           * trade the reference plugin makes, and it is what makes the registration
+           * survive.
            */
           let disposeCurrent = null
           slots.inject(SLOT, () => {
@@ -271,6 +259,13 @@ window.__ModuleLoader__.load({
             disposeCurrent = slots.register({
               name: SLOT,
               priority: SHADOW_PRIORITY,
+              // The card-contribution child. Declaring it is what puts
+              // `renderSlot` on the component's standard kit, so the picker can
+              // hand each card's rendering to the provider plugin that owns it.
+              // A keyed slot needs no `id`; the contribution names its own key.
+              children: {
+                [PROVIDER_CARD_SLOT]: { kind: 'keyed', scope: 'session' }
+              },
               inject: (sessionId) => {
                 const directory = models.directoryFor(sessionId)
                 const available = typeof sessions?.subagentAddress === 'function'
@@ -280,13 +275,6 @@ window.__ModuleLoader__.load({
                   localeId,
                   localeSource,
                   available,
-                  // Optional provider-published state (login, credits, per-model
-                  // availability/busy/rate). Late-bound: the providing bundle may
-                  // apply before or after this one, and it must never be listed in
-                  // `inject` — a service that never appears would then keep this
-                  // seat from registering at all. Absent ⇒ rows render as plain
-                  // text, which is the supported fallback.
-                  modelStateSource: createProviderStateSource(scope, PROVIDER_STATE),
                   // The shipped registration hands over the STORE, not the
                   // controller; the component subscribes to it directly.
                   directory: directory.store,
@@ -314,6 +302,64 @@ window.__ModuleLoader__.load({
               if (disposeCurrent !== null) {
                 try { disposeCurrent() } catch { /* already gone */ }
                 disposeCurrent = null
+              }
+            }
+          })
+        })
+
+        /**
+         * Register the Agent-teamwork toggle in the composer's tool row.
+         *
+         * A separate wait-list from the model seat on purpose: this control
+         * depends on the slot registry and the locale service, NOT on the shipped
+         * model-directory service. Waiting for modelDirectories here would mean a
+         * build without the shipped picker never gets its Team toggle either,
+         * when the two have nothing to do with each other.
+         *
+         * remote.agentTeams is deliberately absent from this list: it is read
+         * through scope.get, which does not require a declaration, and listing it
+         * would block the seat on a service a build without the Team plugin never
+         * provides. It stays on the plugin's inject array, where the property
+         * access it gates actually lives.
+         */
+        registerSeat(ctx, ['slots', 'locale'], (scope, { localeSource, localeId }) => {
+          const slots = scope.get('slots')
+          if (slots === undefined) {
+            report('团队开关未注册：slots 缺失')
+            return
+          }
+          let disposeToggle = null
+          slots.inject(LEFT_SLOT, () => {
+            // The callback can fire more than once (a service re-appearing
+            // re-runs it). Releasing the previous registration first keeps a
+            // repeat from throwing on a duplicate entry.
+            if (disposeToggle !== null) {
+              try { disposeToggle() } catch { /* already gone */ }
+              disposeToggle = null
+            }
+            report('团队开关槽位回调已运行，准备注册')
+            disposeToggle = slots.register({
+              name: LEFT_SLOT,
+              // A list slot requires an explicit id — without it SlotCore
+              // throws `list slot "..." requires options.id` and the whole
+              // registration is lost. The id is unique within the slot.
+              id: 'dsh-model-picker.team-toggle',
+              // List slots order their rows by order; the third-party
+              // controls in this row use 20, so the default 0 puts the toggle
+              // first, immediately after the composer's mode chips.
+              order: 0,
+              inject: (sessionId) => ({
+                localeId,
+                localeSource,
+                // The shipped Team switch, late-bound through scope.get so an
+                // installation without the Team plugin renders no toggle.
+                agentTeam: createAgentTeamSource(scope, sessionId)
+              })
+            }, TeamToggle)
+            return () => {
+              if (disposeToggle !== null) {
+                try { disposeToggle() } catch { /* already gone */ }
+                disposeToggle = null
               }
             }
           })

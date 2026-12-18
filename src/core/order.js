@@ -14,45 +14,40 @@
  * comparison with no imports, so copying it keeps this list's order identical to
  * the shipped one instead of merely similar.
  *
- * One deliberate addition sits on top of it. The provider plugin this picker is
- * developed alongside (`@huai_xin/dsh-workbuddy`) is PINNED above both, because
- * its card is the one carrying live data here — balance, load, rate, sign-in,
- * renewal — and it is the deployment a user opens the list to compare. Pinning is
- * stated once, as a package prefix, exactly like `CARD_ACCENTS` and the state
- * service name: a provider registered under that package is pinned, a provider
- * registered under any other package is not.
+ * There is one local exception on top of it: the WorkBuddy card is pinned above
+ * the shipped two. That card is drawn by the provider plugin through
+ * `conversation.input.model.provider-card` and carries the live balance, load and
+ * the sign-in entry, so it is the first thing a person opens the list for.
+ * Pinning is a product decision about THIS card, not a general "providers may
+ * reorder themselves" hook — the rule below is the only place it is expressed.
  *
  * What is NOT here: the order of the model rows inside a provider. Those follow
  * the name (`sortByModelName`) or the search relevance, never this table.
  */
 
-/**
- * The package whose providers lead the list.
- *
- * Stated as a prefix, not as the two ids `…/cn` and `…/intl`: the plugin decides
- * how many deployments it registers, and a third one must be pinned without an
- * edit here. Both the card key (the prefix itself) and any provider id under it
- * (`<prefix>/<region>`) therefore resolve to the same rank.
- */
-const PINNED_PROVIDER = '@huai_xin/dsh-workbuddy'
-
 /** The providers the shipped picker lifts, in its own order. */
 const HOST_PROVIDERS = ['deepseek-account', 'deepseek-official']
+
+/** The card this repository lifts above the shipped two. */
+const PINNED_PROVIDER = '@huai_xin/dsh-workbuddy'
 
 /**
  * How early a provider is listed: lower is earlier.
  *
- * 0 is the pinned package, then the shipped two, then everything else at 3 —
- * a single number per provider, so the caller only has to compare.
+ * The pinned card comes first, then the shipped two, then everything else in
+ * catalogue order — a single number per provider, so the caller only has to
+ * compare.
  *
  * @param providerId - the provider id, or a card key (the package prefix).
  * @returns the rank; a missing id ranks with the rest.
  */
 function providerRank(providerId) {
   const id = String(providerId ?? '')
-  if (id === PINNED_PROVIDER || id.startsWith(`${PINNED_PROVIDER}/`)) return 0
+  // The pin is judged on the card key (the package prefix) and on every provider
+  // id under it, so a second deployment joins the same pinned card unannounced.
+  if (id === PINNED_PROVIDER || id.startsWith(PINNED_PROVIDER + '/')) return -1
   const at = HOST_PROVIDERS.indexOf(id)
-  return at === -1 ? HOST_PROVIDERS.length + 1 : at + 1
+  return at === -1 ? HOST_PROVIDERS.length : at
 }
 
 /**
@@ -67,7 +62,7 @@ function providerRank(providerId) {
  * @param idOf - reads the provider id (or card key) out of an item.
  * @returns a new array, earliest provider first.
  */
-function orderByProvider(items, idOf) {
+export function orderByProvider(items, idOf) {
   return items
     .map((item, index) => ({ item, index, rank: providerRank(idOf(item)) }))
     .sort((left, right) => left.rank - right.rank || left.index - right.index)

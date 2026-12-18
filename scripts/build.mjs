@@ -26,13 +26,14 @@
 import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs'
 import { dirname, resolve, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ENTRY = resolve(root, 'src/client.js')
 const OUTPUT = resolve(root, 'client.js')
 
-/** Local import specifiers: only these are bundled; anything else is a host module. */
-const LOCAL_IMPORT = /^\s*import\s+([^'"]*?)\s*from\s*['"](\.[^'"]+)['"]\s*;?\s*$/gm
+/** Local named imports and local side-effect imports are the only supported forms. */
+const LOCAL_IMPORT = /^\s*import\s+\{([^}]+)\}\s+from\s*['"](\.[^'"]+)['"]\s*;?\s*$/gm
 const BARE_IMPORT = /^\s*import\s+([^'"]*?)\s*from\s*['"]([^.'"][^'"]*)['"]\s*;?\s*$/gm
 const SIDE_EFFECT_IMPORT = /^\s*import\s*['"]([^'"]+)['"]\s*;?\s*$/gm
 /** A template literal, used to find the stylesheet strings embedded in a module. */
@@ -47,26 +48,35 @@ const TEMPLATE = /`([\s\S]*?)`/g
 const SHIPPED = [
   'package.json', 'index.js', 'client.js', 'cordis.patch.yml',
   'README.md', 'AGENTS.md', 'icon.svg', 'LICENSE',
-  'locale/en.json', 'locale/zh.json'
+  'locale/en.json', 'locale/zh.json', 'shared/diagnostics.js'
 ]
 
 /** Collect modules depth first so dependencies precede their importers. */
-function collect(file, seen = new Set(), order = []) {
+function collect(file, projectRoot, seen = new Set(), order = []) {
   if (seen.has(file)) return order
   seen.add(file)
   const source = readFileSync(file, 'utf8')
-  for (const match of source.matchAll(LOCAL_IMPORT)) {
-    const target = resolve(dirname(file), match[2])
-    if (!existsSync(target)) throw new Error(`missing module ${match[2]} imported by ${relative(root, file)}`)
-    collect(target, seen, order)
+  const imports = [
+    ...[...source.matchAll(LOCAL_IMPORT)].map((match) => ({ index: match.index, specifier: match[2] })),
+    ...[...source.matchAll(SIDE_EFFECT_IMPORT)].filter((match) => match[1].startsWith('.')).map((match) => ({ index: match.index, specifier: match[1] }))
+  ].sort((a, b) => a.index - b.index)
+  for (const { specifier } of imports) {
+    const target = resolve(dirname(file), specifier)
+    if (!existsSync(target)) throw new Error(`missing module ${specifier} imported by ${relative(projectRoot, file).split('\\').join('/')}`)
+    collect(target, projectRoot, seen, order)
   }
   order.push({ file, source })
   return order
 }
 
+/** Collect an entry's local dependency graph; exposed for focused build tests. */
+export function collectModules(entry, projectRoot = root) {
+  return collect(resolve(entry), projectRoot)
+}
+
 /** Rewrite one module into bundle form: drop imports, turn exports into consts. */
-function transform({ file, source }) {
-  const where = relative(root, file)
+export function transformModule({ file, source }) {
+  const where = relative(root, file).split('\\').join('/')
   let out = source
 
   // A bare import would need the host module table; the entry receives React
@@ -76,6 +86,13 @@ function transform({ file, source }) {
   }
   for (const match of out.matchAll(SIDE_EFFECT_IMPORT)) {
     if (!match[1].startsWith('.')) throw new Error(`${where}: bare side-effect import "${match[1]}" is not supported`)
+  }
+  for (const match of out.matchAll(LOCAL_IMPORT)) {
+    if (/\bas\b/.test(match[1])) throw new Error(`${where}: aliased named imports are not supported`)
+  }
+  const recognizedImports = out.replace(LOCAL_IMPORT, '').replace(SIDE_EFFECT_IMPORT, '')
+  if (/^\s*import\b/m.test(recognizedImports) || /\bimport\s*\(/.test(recognizedImports)) {
+    throw new Error(`${where}: unsupported import syntax — only static imports from local modules are supported`)
   }
 
   out = out.replace(LOCAL_IMPORT, '')
@@ -199,51 +216,47 @@ function validateTemplates(source, where) {
   }
 }
 
-/**
- * Refuse to emit two declarations of the same top-level name.
- *
- * Every module is concatenated into ONE factory function body, so the modules share
- * a single scope: if two of them declare `const X`, the whole bundle throws
- * `SyntaxError: Identifier 'X' has already been declared` and the module never
- * registers at all. The host then falls back to the shipped occupant, which looks
- * like "the plugin disappeared" with no useful error on screen.
- *
- * That happened once (a stale duplicate of a module's content), so it is checked on
- * every build and reported with both line numbers and the owning module.
- */
-function validateDeclarations(bundle, modules) {
-  // Which module owns a given line of the bundle, for the error message.
-  const owner = (line) => {
-    let current = '?'
-    for (const { marker, from, to } of modules) {
-      if (line >= from && line <= to) { current = marker; break }
-    }
-    return current
-  }
-  const pattern = /^(?:export\s+)?(?:const|let|var|class|function|async\s+function)\s+([A-Za-z_$][\w$]*)/gm
-  const first = new Map()
-  for (const match of bundle.matchAll(pattern)) {
-    const name = match[1]
-    const line = bundle.slice(0, match.index).split('\n').length
-    if (first.has(name)) {
-      const previous = first.get(name)
-      throw new Error(
-        `duplicate top-level declaration "${name}": ` +
-        `${owner(previous.line)} (line ${previous.line}) and ${owner(line)} (line ${line}). ` +
-        'All modules share one factory scope, so the bundle would fail to parse.'
-      )
-    }
-    first.set(name, { line })
-  }
+/** Extract the source line from a vm.Script syntax error stack. */
+function syntaxErrorLine(error) {
+  const match = String(error?.stack ?? '').match(/^client\.js:(\d+)(?::\d+)?\n/m)
+  return match === null ? null : Number(match[1])
 }
 
-const order = collect(ENTRY)
+/**
+ * Compile the complete classic-script bundle without running it.
+ *
+ * The module bodies share one IIFE scope, so Node's parser catches duplicate
+ * top-level declarations, malformed destructuring, and every other SyntaxError
+ * without a second hand-written JavaScript parser. Keep the native SyntaxError
+ * instance and add the owning source module to its diagnostic message.
+ */
+export function validateBundleSyntax(bundle, modules) {
+  try {
+    new Script(bundle, { filename: 'client.js' })
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    const line = syntaxErrorLine(error)
+    const owner = line === null
+      ? '?'
+      : modules.find(({ from, to }) => line >= from && line <= to)?.marker ?? '?'
+    const detail = error.message + ' (source module ' + owner + ', bundle line ' + (line ?? '?') + ')'
+    const stack = error.stack
+    error.message = detail
+    if (typeof stack === 'string') {
+      error.stack = stack.replace(new RegExp('(^|\n)' + error.name + ': [^\n]*'), (_match, prefix) => prefix + error.name + ': ' + detail)
+    }
+    throw error
+  }
+}
+/** Build and atomically replace the browser bundle. */
+export function bundle() {
+const order = collectModules(ENTRY)
 const body = order
   .map((module) => {
     const name = relative(root, module.file).split('\\').join('/')
     // A stable per-module marker: the test asserts the bundle carries every
     // source module, and a reader can tell where each section came from.
-    return `//# module: ${name}\n${transform(module)}`
+    return `//# module: ${name}\n${transformModule(module)}`
   })
   .join('\n\n')
 
@@ -336,10 +349,14 @@ const moduleRanges = []
     moduleRanges[index].to = moduleRanges[index + 1].from - 2
   }
 }
-validateDeclarations(text, moduleRanges)
+validateBundleSyntax(text, moduleRanges)
 
 const temp = `${OUTPUT}.tmp`
 writeFileSync(temp, text, 'utf8')
 renameSync(temp, OUTPUT)
 console.log(`bundled ${order.length} module(s) -> ${relative(root, OUTPUT)}`)
 for (const { file } of order) console.log(`  ${relative(root, file)}`)
+return { modules: order.length, output: OUTPUT, text }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) bundle()

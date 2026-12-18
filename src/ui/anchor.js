@@ -24,6 +24,60 @@ function scrollParentOf(node) {
 }
 
 /**
+ * The width the panel was laid out at, for the centring maths.
+ *
+ * The panel is `max-content` wide, so its width changes with the content (a
+ * five-level slider is wider than a three-level one). Until it has been measured
+ * the hook falls back to a fixed width, capped so a narrow window still leaves
+ * room for the margin on both sides.
+ *
+ * @param measuredWidth - width from `getBoundingClientRect`, 0 while unknown.
+ * @param fallbackWidth - the width to assume before measuring.
+ * @param viewport - window width in pixels.
+ * @returns a positive width in pixels.
+ */
+export function panelWidthFor(measuredWidth, fallbackWidth, viewport) {
+  if (measuredWidth > 0) return measuredWidth
+  return Math.max(1, Math.min(fallbackWidth, viewport - 32))
+}
+
+/**
+ * Where to put the panel: centre it on the trigger, then clamp it into the
+ * viewport and, when the trigger lives inside one, into its scrolling ancestor.
+ *
+ * Pure arithmetic on purpose: the two reasons this drifted before (a percentage
+ * anchor following the button width, and a panel poking out of the scroll
+ * container) are properties of the numbers, so they are testable without a DOM.
+ *
+ * @param input - `{ triggerLeft, triggerWidth, panelWidth, viewport, bounds,
+ *   origin, margin }`; `bounds` is the scrolling ancestor's rect or `null`.
+ * @returns `left` in pixels relative to `origin` (the panel's containing block).
+ */
+export function anchorLeft({
+  triggerLeft,
+  triggerWidth,
+  panelWidth,
+  viewport,
+  bounds = null,
+  origin = 0,
+  margin = 8
+}) {
+  const centre = triggerLeft + triggerWidth / 2
+  const centred = centre - panelWidth / 2
+  // The scrolling ancestor can be narrower than the window; overflowing it is
+  // what produced the horizontal scrollbar (and the chat jump) in the first place.
+  const floor = Math.max(margin, bounds === null ? margin : bounds.left + margin)
+  const ceiling = Math.min(
+    viewport - panelWidth - margin,
+    bounds === null ? viewport - panelWidth - margin : bounds.right - panelWidth - margin
+  )
+  // `Math.max(floor, ceiling)` keeps a panel wider than its room pinned to the
+  // floor instead of collapsing to the ceiling and hanging off the left edge.
+  const clamped = Math.max(floor, Math.min(centred, Math.max(floor, ceiling)))
+  return Math.round(clamped - origin)
+}
+
+/**
  * Anchor a popover to the centre of its trigger, clamped to the viewport.
  *
  * Both popovers in this picker open ABOVE their button, and both are wider than
@@ -41,12 +95,12 @@ function scrollParentOf(node) {
  *                paints at the wrong place for a frame.
  *
  * @param React - the React runtime.
- * @param options - `{ open, fallbackWidth, deps }`.
+ * @param options - `{ open, fallbackWidth, margin }`.
  * @returns `{ ref, panelRef, style }`.
  */
 export function createAnchoredPanel(React, options) {
   const { useState, useEffect, useLayoutEffect, useRef } = React
-  const { open, fallbackWidth = 280, margin = 8, deps = [] } = options
+  const { open, fallbackWidth = 280, margin = 8 } = options
 
   /**
    * Park the panel OFF-SCREEN LEFT until it has been measured.
@@ -74,7 +128,9 @@ export function createAnchoredPanel(React, options) {
       setAnchor({ left: PARKED, ready: false })
       return undefined
     }
+    let active = true
     const measure = () => {
+      if (!active) return
       const trigger = triggerRef.current
       if (trigger === null || typeof trigger.getBoundingClientRect !== 'function') return
       const rect = trigger.getBoundingClientRect()
@@ -93,10 +149,8 @@ export function createAnchoredPanel(React, options) {
         && typeof panel.getBoundingClientRect === 'function'
         ? panel.getBoundingClientRect().width
         : 0
-      const width = measured > 0 ? measured : Math.min(fallbackWidth, viewport - 32)
+      const width = panelWidthFor(measured, fallbackWidth, viewport)
 
-      const centre = rect.left + rect.width / 2
-      const centred = centre - width / 2
       // Stay inside the scrolling ancestor as well as the viewport: overflowing
       // it costs a horizontal scrollbar, and that scrollbar is what made the
       // chat jump when a panel opened.
@@ -104,41 +158,44 @@ export function createAnchoredPanel(React, options) {
       const bounds = scroller !== null && typeof scroller.getBoundingClientRect === 'function'
         ? scroller.getBoundingClientRect()
         : null
-      const floor = Math.max(margin, bounds === null ? margin : bounds.left + margin)
-      const ceiling = Math.min(viewport - width - margin,
-        bounds === null ? viewport - width - margin : bounds.right - width - margin)
-      const clamped = Math.max(floor, Math.min(centred, Math.max(floor, ceiling)))
       // Anchor in PIXELS from the panel's containing block, not with `left: 50%`.
       // The containing block is the control row, whose width follows the label on
       // the buttons: a percentage anchor slid the panel sideways whenever that
       // label changed (a model switch, a level name), which reads as a flicker
-      // even though nothing re-rendered. Measuring once per open keeps it still.
+      // even though nothing re-rendered. Keep the anchor in measured pixels.
       const parent = panel !== null && panel !== undefined ? panel.offsetParent : null
       const origin = parent !== null && parent !== undefined
         && typeof parent.getBoundingClientRect === 'function'
         ? parent.getBoundingClientRect().left
         : rect.left
-      setAnchor({ left: Math.round(clamped - origin), ready: true })
+      const left = anchorLeft({
+        triggerLeft: rect.left,
+        triggerWidth: rect.width,
+        panelWidth: width,
+        viewport,
+        bounds,
+        origin,
+        margin
+      })
+      setAnchor((current) => current.ready && current.left === left
+        ? current : { left, ready: true })
     }
 
     measure()
-    // Second pass after layout: the first can see the min-width instead of the
-    // real width when the content is wider than the minimum.
-    const raf = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(measure)
-      : undefined
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    if (observer !== null) {
+      const targets = [panelRef.current, triggerRef.current, scrollParentOf(triggerRef.current)]
+      for (const node of targets) if (node != null) observer.observe(node)
+    }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', measure)
-      return () => {
-        window.removeEventListener('resize', measure)
-        if (raf !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
-      }
     }
-    return undefined
-    // `deps` carries content-dependent values (level count, model count) that
-    // change the panel's width without changing `open`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, ...deps])
+    return () => {
+      active = false
+      observer?.disconnect()
+      if (typeof window !== 'undefined') window.removeEventListener?.('resize', measure)
+    }
+  }, [open, fallbackWidth, margin])
 
   return {
     ref: triggerRef,
