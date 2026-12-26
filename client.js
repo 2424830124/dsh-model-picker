@@ -872,6 +872,25 @@ function isSwappingModel(pending, selection) {
 }
 
 /**
+ * Whether a catalogue row names the model already in effect.
+ *
+ * `chooseModel` uses this to turn the current row into a no-op: selecting the
+ * model that is already current must not send another `session/selectModel`
+ * RPC (the Host can take seconds to answer a switch, so a second request only
+ * queues behind the first and makes the picker look unresponsive).
+ *
+ * @param selection - the selection currently in effect, or null/undefined.
+ * @param group - the provider group holding the row, or null/undefined.
+ * @param model - the model entry of the row, or null/undefined.
+ * @returns true when both provider and model id match the current selection.
+ */
+function isCurrentModel(selection, group, model) {
+  if (selection === null || selection === undefined) return false
+  if (group === null || group === undefined || model === null || model === undefined) return false
+  return selection.provider === group.id && selection.model === model.id
+}
+
+/**
  * Resolve the reasoning level the effort control should show.
  *
  * `selection.reasoningEffort` belongs to the SESSION, not to the model, so it is
@@ -958,7 +977,16 @@ function failureOf(result, t, summary) {
  * `{ failure, noticeOpen }`, or `{ draftEffort }`. The picker adapter applies
  * those fields to its ref/state setters.
  */
-function createSelectionFlow({ submit, load, update, t, canSubmit = () => true }) {
+function createSelectionFlow({
+  submit, load, update, t,
+  canSubmit = () => true,
+  isPending = () => false,
+  isCurrent = () => false
+}) {
+  // Model picks share one Host round trip: while it is in flight, another
+  // pick would start a second RPC (the directory only keeps the latest response,
+  // it does not cancel the request). Ignore repeats until this one settles.
+  let modelInFlight = false
   const showFailure = (result) => {
     update({ failure: failureOf(result, t), noticeOpen: false })
   }
@@ -980,14 +1008,22 @@ function createSelectionFlow({ submit, load, update, t, canSubmit = () => true }
       if (typeof load === 'function') load()
     },
     async chooseModel(group, model, reasoningEffort) {
-      if (!canSubmit()) return undefined
-      const result = await select(group, model, reasoningEffort)
-      if (result?.ok === true) {
-        update({ failure: null })
+      if (!canSubmit() || modelInFlight) return undefined
+      if (isPending()) return undefined
+      // The current row is already the selection: no RPC is needed.
+      if (isCurrent(group, model)) return undefined
+      modelInFlight = true
+      try {
+        const result = await select(group, model, reasoningEffort)
+        if (result?.ok === true) {
+          update({ failure: null })
+          return result
+        }
+        showFailure(result)
         return result
+      } finally {
+        modelInFlight = false
       }
-      showFailure(result)
-      return result
     },
     async chooseEffort(group, model, effortId) {
       if (group == null || model == null || !canSubmit()) return undefined
@@ -2182,8 +2218,8 @@ const DICT = {
     placeholder: '搜索模型',
     empty: '没有匹配的模型',
     loading: '正在读取模型列表…',
+    selectModel: '选择模型',
     retry: '重试',
-    noCatalog: '当前没有可用模型',
     trigger: (name) => `${name}（点此切换模型）`,
     effortTitle: (name) => `思考档位：${name}（点此调整）`,
     effortHeading: '思考强度',
@@ -2209,8 +2245,8 @@ const DICT = {
     placeholder: 'Search models',
     empty: 'No matching model',
     loading: 'Loading models…',
+    selectModel: 'Select a model',
     retry: 'Retry',
-    noCatalog: 'No model is currently available',
     trigger: (name) => `${name} (click to switch model)`,
     effortTitle: (name) => `Reasoning level: ${name} (click to change)`,
     effortHeading: 'Reasoning effort',
@@ -2615,9 +2651,21 @@ function createModelPicker(React) {
     const swappingModel = isSwappingModel(pending, selection)
     const busy = swappingModel
 
+    // Read the live directory state through refs so the flow (and its in-flight
+    // model guard) keeps the same identity while a pick settles. Rebuilding the
+    // flow on every `selecting` transition would throw away that guard.
+    const pendingRef = useRef(false)
+    pendingRef.current = state.status === 'selecting' || pending !== null
+    const selectionRef = useRef(null)
+    selectionRef.current = selection
     const selectionFlow = useMemo(() => createSelectionFlow({
       submit, load, update: updateSubmissionState, t,
-      canSubmit: () => lockedRef.current === false
+      canSubmit: () => lockedRef.current === false,
+      // Wait while a selection is on the wire: the directory reports `pending`
+      // before the RPC starts. The trigger itself stays enabled (see the busy
+      // comment below), only a second pick is ignored.
+      isPending: () => pendingRef.current,
+      isCurrent: (group, model) => isCurrentModel(selectionRef.current, group, model)
     }), [submit, load, updateSubmissionState, t])
 
     useEffect(() => {
@@ -2709,10 +2757,14 @@ function createModelPicker(React) {
      * none. A selection whose model left the catalogue still names the model,
      * because the selection is what the Host will use until it is changed.
      */
-    const waiting = selection === null && state.status === 'loading'
+    // Only wait for a catalogue when there is nothing to show yet. A refresh
+    // keeps the previous `groups` while its status is `loading` (see the
+    // shipped `syncInputs`), so checking status alone prints the loading copy
+    // even though the picker already lists models.
+    const waiting = selection === null && state.status === 'loading' && groups.length === 0
     const currentLabel = waiting
       ? t.loading
-      : current?.name ?? selection?.model ?? t.noCatalog
+      : current?.name ?? selection?.model ?? t.selectModel
 
     /**
      * Reasoning levels of the selected model.
@@ -2808,11 +2860,18 @@ function createModelPicker(React) {
         selection.provider === group.id && selection.model === model.id
       const leading = decoration?.leading ?? null
       const trailing = decoration?.trailing ?? null
+      // One pick at a time. `aria-busy` marks the pending row without changing
+      // the trigger's fixed size or label; a second click while a switch is
+      // settling is ignored by the selection flow instead of starting another
+      // Host RPC. The current row gets no busy state.
+      const rowBusy = !isCurrent && pending !== null &&
+        pending.provider === group.id && pending.model === model.id
       return h('button', {
         key: `${group.id}:${model.id}`,
         type: 'button',
         role: 'option',
         'aria-selected': isCurrent,
+        'aria-busy': rowBusy || undefined,
         className: `dmp-item${isCurrent ? ' dmp-item-current' : ''}`,
         onClick: () => void chooseModel(group, model)
       },

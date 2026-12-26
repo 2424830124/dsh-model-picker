@@ -7,7 +7,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { effortLabelOf, isSwappingModel, modelKeyOf, resolveEffort } from '../../src/core/selection.js'
+import { effortLabelOf, isCurrentModel, isSwappingModel, modelKeyOf, resolveEffort } from '../../src/core/selection.js'
 
 const EFFORTS = [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]
 const MODEL = { id: 'm', reasoning: { efforts: EFFORTS, defaultEffort: 'low' } }
@@ -29,6 +29,20 @@ const SELECTED = { provider: 'p', model: 'm', reasoningEffort: 'high' }
     'a level change is not a model change')
   assert.equal(isSwappingModel({ ...SELECTED, model: 'other' }, SELECTED), true)
   assert.equal(isSwappingModel({ provider: 'q', model: 'm' }, SELECTED), true)
+}
+
+// ---------------------------------------------------------------------------
+// isCurrentModel: the row that is already selected must not submit again.
+// ---------------------------------------------------------------------------
+{
+  const group = { id: 'p' }
+  const model = { id: 'm' }
+  assert.equal(isCurrentModel(null, group, model), false)
+  assert.equal(isCurrentModel(undefined, group, model), false, 'no selection means no current row')
+  assert.equal(isCurrentModel(SELECTED, group, model), true, 'same provider and model is the current row')
+  assert.equal(isCurrentModel(SELECTED, { id: 'q' }, model), false, 'a different provider is not current')
+  assert.equal(isCurrentModel(SELECTED, group, { id: 'other' }), false, 'a different model is not current')
+  assert.equal(isCurrentModel(SELECTED, null, model), false, 'a missing group is never current')
 }
 
 // ---------------------------------------------------------------------------

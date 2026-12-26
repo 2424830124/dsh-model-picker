@@ -3,7 +3,7 @@ import { createFoldStore, isFolded } from './fold.js'
 import { Chevron } from './Chevron.js'
 import { createAnchoredPanel } from './anchor.js'
 import { tierFor } from '../core/effort.js'
-import { effortLabelOf, isSwappingModel, resolveEffort } from '../core/selection.js'
+import { effortLabelOf, isCurrentModel, isSwappingModel, resolveEffort } from '../core/selection.js'
 import { createSelectionFlow } from '../core/submission.js'
 import { createEffortSlider } from './EffortSlider.js'
 import { CSS } from './styles.js'
@@ -166,9 +166,21 @@ export function createModelPicker(React) {
     const swappingModel = isSwappingModel(pending, selection)
     const busy = swappingModel
 
+    // Read the live directory state through refs so the flow (and its in-flight
+    // model guard) keeps the same identity while a pick settles. Rebuilding the
+    // flow on every `selecting` transition would throw away that guard.
+    const pendingRef = useRef(false)
+    pendingRef.current = state.status === 'selecting' || pending !== null
+    const selectionRef = useRef(null)
+    selectionRef.current = selection
     const selectionFlow = useMemo(() => createSelectionFlow({
       submit, load, update: updateSubmissionState, t,
-      canSubmit: () => lockedRef.current === false
+      canSubmit: () => lockedRef.current === false,
+      // Wait while a selection is on the wire: the directory reports `pending`
+      // before the RPC starts. The trigger itself stays enabled (see the busy
+      // comment below), only a second pick is ignored.
+      isPending: () => pendingRef.current,
+      isCurrent: (group, model) => isCurrentModel(selectionRef.current, group, model)
     }), [submit, load, updateSubmissionState, t])
 
     useEffect(() => {
@@ -260,10 +272,14 @@ export function createModelPicker(React) {
      * none. A selection whose model left the catalogue still names the model,
      * because the selection is what the Host will use until it is changed.
      */
-    const waiting = selection === null && state.status === 'loading'
+    // Only wait for a catalogue when there is nothing to show yet. A refresh
+    // keeps the previous `groups` while its status is `loading` (see the
+    // shipped `syncInputs`), so checking status alone prints the loading copy
+    // even though the picker already lists models.
+    const waiting = selection === null && state.status === 'loading' && groups.length === 0
     const currentLabel = waiting
       ? t.loading
-      : current?.name ?? selection?.model ?? t.noCatalog
+      : current?.name ?? selection?.model ?? t.selectModel
 
     /**
      * Reasoning levels of the selected model.
@@ -359,11 +375,18 @@ export function createModelPicker(React) {
         selection.provider === group.id && selection.model === model.id
       const leading = decoration?.leading ?? null
       const trailing = decoration?.trailing ?? null
+      // One pick at a time. `aria-busy` marks the pending row without changing
+      // the trigger's fixed size or label; a second click while a switch is
+      // settling is ignored by the selection flow instead of starting another
+      // Host RPC. The current row gets no busy state.
+      const rowBusy = !isCurrent && pending !== null &&
+        pending.provider === group.id && pending.model === model.id
       return h('button', {
         key: `${group.id}:${model.id}`,
         type: 'button',
         role: 'option',
         'aria-selected': isCurrent,
+        'aria-busy': rowBusy || undefined,
         className: `dmp-item${isCurrent ? ' dmp-item-current' : ''}`,
         onClick: () => void chooseModel(group, model)
       },

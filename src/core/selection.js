@@ -40,6 +40,25 @@ export function isSwappingModel(pending, selection) {
 }
 
 /**
+ * Whether a catalogue row names the model already in effect.
+ *
+ * `chooseModel` uses this to turn the current row into a no-op: selecting the
+ * model that is already current must not send another `session/selectModel`
+ * RPC (the Host can take seconds to answer a switch, so a second request only
+ * queues behind the first and makes the picker look unresponsive).
+ *
+ * @param selection - the selection currently in effect, or null/undefined.
+ * @param group - the provider group holding the row, or null/undefined.
+ * @param model - the model entry of the row, or null/undefined.
+ * @returns true when both provider and model id match the current selection.
+ */
+export function isCurrentModel(selection, group, model) {
+  if (selection === null || selection === undefined) return false
+  if (group === null || group === undefined || model === null || model === undefined) return false
+  return selection.provider === group.id && selection.model === model.id
+}
+
+/**
  * Resolve the reasoning level the effort control should show.
  *
  * `selection.reasoningEffort` belongs to the SESSION, not to the model, so it is

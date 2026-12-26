@@ -1786,6 +1786,112 @@ assert.equal(component({ ...props, available: false }), null,
 }
 
 // ---------------------------------------------------------------------------
+// A refresh keeps the old model list, so it is NOT a blank loading state.
+// ---------------------------------------------------------------------------
+// The shipped directory's syncInputs keeps the last good `groups` while the
+// shared catalogue reloads (`status: 'loading'`). The trigger used to print
+// "正在读取模型列表…" whenever there was no selection yet, even with the list
+// already on screen. The panel already only shows its loading note for an
+// empty catalogue; the trigger now agrees.
+{
+  const directory = createDirectory({ current: null })
+  directory.__set({ status: 'loading' }) // groups are still the full catalogue
+  const mounted = mount({ directory })
+  const viewProps = { ...props, ...mounted.options.inject('session-1') }
+  hookState.length = 0
+  hookIndex = 0
+  const nodes = collect(mounted.component(viewProps))
+  const trigger = nodes.find(isTrigger)
+  const triggerText = texts(trigger).join('')
+  assert.ok(!triggerText.includes('正在读取模型列表'), 'a refresh with known groups does not claim there is nothing loaded')
+  assert.ok(triggerText.includes('选择模型'), 'it prompts for a model instead')
+  assert.equal(trigger.props.title, undefined, 'the picker never duplicates the host tooltip')
+
+  // Opening the panel must show the models, not a loading note.
+  trigger.props.onClick()
+  hookIndex = 0
+  const open = collect(mounted.component(viewProps))
+  assert.ok(open.filter((node) => node.props.role === 'option').length === 3,
+    'the known list stays visible while the catalogue refreshes')
+  assert.ok(!open.some((node) => node.props.className === 'dmp-note' && texts(node).join('').includes('正在读取模型列表')),
+    'no loading note while groups are present')
+
+  // With a genuinely empty catalogue and loading in progress, the loading copy stays.
+  const emptyDir = createDirectory({ current: null })
+  emptyDir.__set({ groups: [], status: 'loading' })
+  const emptyMount = mount({ directory: emptyDir })
+  const emptyProps = { ...props, ...emptyMount.options.inject('session-1') }
+  hookState.length = 0
+  hookIndex = 0
+  const emptyTrigger = collect(emptyMount.component(emptyProps)).find(isTrigger)
+  assert.ok(texts(emptyTrigger).join('').includes('正在读取模型列表'),
+    'an empty catalogue that is still loading keeps the loading copy')
+}
+
+// ---------------------------------------------------------------------------
+// While a model switch is settling, extra row clicks do not start another RPC.
+// ---------------------------------------------------------------------------
+// Rows stay present (the picker keeps the list open), but an already-pending
+// switch makes a second pick a no-op. The trigger itself stays enabled and
+// keeps its label, per the no-flicker rule above.
+{
+  let calls = 0
+  let release
+  const hold = new Promise((resolve) => { release = resolve })
+  const directory = createDirectory({ current: { provider: 'workbuddy-cn', model: 'glm-5.3' } })
+  const mounted = mount({ directory })
+  const viewProps = { ...props, ...mounted.options.inject('session-1') }
+  const slowProps = {
+    ...viewProps,
+    select: async (selection) => { calls += 1; return hold.then(() => ({ ok: true, value: selection })) }
+  }
+  hookState.length = 0
+  hookIndex = 0
+  collect(mounted.component(slowProps)).filter(isTrigger)[0].props.onClick()
+  hookIndex = 0
+  const rows = collect(mounted.component(slowProps)).filter((node) => node.props.role === 'option')
+  assert.equal(rows.length, 3, 'the model rows are shown')
+  const other = rows.find((node) => !texts(node).join('').includes('GLM-5.3'))
+  assert.ok(other, 'there is a non-current row to pick')
+  const pickedModel = collect(other).find((node) => node.props['data-model-id'] !== undefined)?.props['data-model-id']
+  const pickedProvider = collect(other).find((node) => node.props['data-provider-id'] !== undefined)?.props['data-provider-id']
+  assert.ok(pickedModel && pickedProvider, 'the picked row carries its ids')
+  const first = other.props.onClick()
+  // The directory flips to selecting before the first RPC resolves.
+  directory.__set({ status: 'selecting', pending: { provider: pickedProvider, model: pickedModel } })
+  hookIndex = 0
+  const busyRows = collect(mounted.component(slowProps)).filter((node) => node.props.role === 'option')
+  const busyOther = busyRows.find((node) => collect(node).some((child) => child.props['data-model-id'] === pickedModel && child.props['data-provider-id'] === pickedProvider))
+  assert.equal(busyOther.props['aria-busy'], true, 'the pending row is marked busy')
+  const second = busyOther.props.onClick()
+  await Promise.resolve()
+  assert.equal(calls, 1, 'a second click while a switch is settling starts no second RPC')
+  assert.equal(busyOther.props.disabled, undefined, 'rows are not hard-disabled, only guarded')
+  release()
+  await first
+  await second
+
+  // Clicking the row already selected is a no-op too.
+  calls = 0
+  const currentDir = createDirectory({ current: { provider: 'workbuddy-cn', model: 'hy3' } })
+  const currentMount = mount({ directory: currentDir })
+  const currentProps = {
+    ...props,
+    ...currentMount.options.inject('session-1'),
+    select: async () => { calls += 1; return { ok: true, value: undefined } }
+  }
+  hookState.length = 0
+  hookIndex = 0
+  collect(currentMount.component(currentProps)).filter(isTrigger)[0].props.onClick()
+  hookIndex = 0
+  const currentRow = collect(currentMount.component(currentProps))
+    .find((node) => node.props.role === 'option' && node.props['aria-selected'] === true)
+  await currentRow.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(calls, 0, 'clicking the current model sends no Host request')
+}
+
+// ---------------------------------------------------------------------------
 // Manifest and display resources, per the bundle checklist.
 // ---------------------------------------------------------------------------
 assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
